@@ -159,6 +159,11 @@ static int hp_victus_set_charge_mode(u32 mode)
 		pr_err("%s: Read verification failed before write\n", DRIVER_NAME);
 		return current_mode;
 	}
+	if (current_mode == REPORTED_NO_BATTERY) {
+		pr_warn_ratelimited("%s: Firmware reports no battery; "
+				    "refusing charge-mode change\n", DRIVER_NAME);
+		return -ENODEV;
+	}
 
 	status = acpi_get_handle(NULL, ACPI_SBCO_METHOD, &handle);
 	if (ACPI_FAILURE(status)) {
@@ -244,6 +249,9 @@ static int hp_victus_read_capacity(struct hp_victus_data *data)
 					POWER_SUPPLY_PROP_CAPACITY, &val);
 	if (ret)
 		return ret;
+
+	if (val.intval < 0 || val.intval > 100)
+		return -ERANGE;
 
 	return val.intval;
 }
@@ -521,6 +529,7 @@ err_free:
 static void __exit hp_victus_battery_exit(void)
 {
 	int capacity;
+	int ret;
 
 	pr_info("%s: HP Victus Battery Limiter Driver unloading\n", DRIVER_NAME);
 
@@ -533,11 +542,18 @@ static void __exit hp_victus_battery_exit(void)
 		
 		/* Restore auto charging on unload */
 		capacity = hp_victus_read_capacity(driver_data);
-		if (capacity < 0)
-			capacity = 0; /* Treat unknown as low */
-		
-		pr_info("%s: Restoring auto mode at %d%%\n", DRIVER_NAME, capacity);
-		hp_victus_set_charge_mode(MODE_AUTO);
+		if (capacity < 0) {
+			pr_warn("%s: Cannot verify battery capacity on unload "
+				"(%d); leaving firmware mode unchanged\n",
+				DRIVER_NAME, capacity);
+		} else {
+			pr_info("%s: Restoring auto mode at %d%%\n",
+				DRIVER_NAME, capacity);
+			ret = hp_victus_set_charge_mode(MODE_AUTO);
+			if (ret)
+				pr_warn("%s: Failed to restore auto mode on unload: %d\n",
+					DRIVER_NAME, ret);
+		}
 
 		if (driver_data->battery_psy)
 			power_supply_put(driver_data->battery_psy);

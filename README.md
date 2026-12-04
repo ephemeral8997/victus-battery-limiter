@@ -27,7 +27,15 @@ The driver:
 4. When capacity ≤ 80% on AC: Sets **auto mode** (resumes charging)
 5. Responds immediately to `ADP1` power-supply change events when available
 6. Keeps a 10-second periodic check for battery-capacity changes and as a fallback
-7. On module unload: Restores normal charging
+7. On module unload: Restores Auto only when battery capacity is valid
+
+## Battery-Read Failure Behavior
+
+If battery capacity cannot be read or is outside the valid 0–100% range, the
+driver makes no charging-mode change and retries on its next check. Before any
+mode write, it also refuses the write if GBCO explicitly reports that no
+battery is present. On module unload, it restores Auto only when capacity is
+valid; otherwise it leaves the firmware mode unchanged.
 
 ## Features
 
