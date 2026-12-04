@@ -16,6 +16,8 @@
 #include <linux/workqueue.h>
 #include <linux/slab.h>
 #include <linux/delay.h>
+#include <linux/notifier.h>
+#include <linux/string.h>
 
 #define DRIVER_NAME "hp_victus_battery"
 #define DRIVER_VERSION "0.1.0"
@@ -65,9 +67,11 @@ enum limiter_state {
 
 struct hp_victus_data {
 	struct delayed_work monitor_work;
+	struct notifier_block power_supply_notifier;
 	enum limiter_state state;
 	struct power_supply *battery_psy;
 	struct mutex lock;
+	bool notifier_registered;
 	bool failing; /* Last write failed, suppress repeated error events */
 	bool capacity_error_reported;
 	bool ac_error_reported;
@@ -261,6 +265,23 @@ static int hp_victus_on_ac(bool *on_ac)
 
 	*on_ac = val.intval != 0;
 	return 0;
+}
+
+static int hp_victus_power_supply_event(struct notifier_block *notifier,
+				       unsigned long event, void *data)
+{
+	struct hp_victus_data *limiter =
+		container_of(notifier, struct hp_victus_data,
+			     power_supply_notifier);
+	struct power_supply *psy = data;
+
+	if (event != PSY_EVENT_PROP_CHANGED || !psy || !psy->desc ||
+	    !psy->desc->name || strcmp(psy->desc->name, "ADP1"))
+		return NOTIFY_DONE;
+
+	pr_debug("%s: ADP1 changed; queueing immediate check\n", DRIVER_NAME);
+	mod_delayed_work(system_wq, &limiter->monitor_work, 0);
+	return NOTIFY_OK;
 }
 
 /*
@@ -471,10 +492,23 @@ static int __init hp_victus_battery_init(void)
 
 	/* Initialize and start monitoring work immediately */
 	INIT_DELAYED_WORK(&driver_data->monitor_work, hp_victus_monitor_work);
+	driver_data->power_supply_notifier.notifier_call =
+		hp_victus_power_supply_event;
+	ret = power_supply_reg_notifier(&driver_data->power_supply_notifier);
+	if (ret) {
+		pr_warn("%s: Power-supply notifier unavailable (%d); "
+			"using periodic checks only\n", DRIVER_NAME, ret);
+	} else {
+		driver_data->notifier_registered = true;
+	}
+
 	schedule_delayed_work(&driver_data->monitor_work, 0);
 
-	pr_info("%s: Started (stop: %d%%, start: %d%%, poll: %ds)\n",
-	        DRIVER_NAME, charge_stop_threshold, charge_start_threshold, poll_interval_sec);
+	pr_info("%s: Started (stop: %d%%, start: %d%%, poll: %ds, "
+		"ADP1 event notifier: %s)\n",
+		DRIVER_NAME, charge_stop_threshold, charge_start_threshold,
+		poll_interval_sec,
+		driver_data->notifier_registered ? "registered" : "unavailable");
 
 	return 0;
 
@@ -491,6 +525,10 @@ static void __exit hp_victus_battery_exit(void)
 	pr_info("%s: HP Victus Battery Limiter Driver unloading\n", DRIVER_NAME);
 
 	if (driver_data) {
+		if (driver_data->notifier_registered)
+			power_supply_unreg_notifier(
+				&driver_data->power_supply_notifier);
+
 		cancel_delayed_work_sync(&driver_data->monitor_work);
 		
 		/* Restore auto charging on unload */

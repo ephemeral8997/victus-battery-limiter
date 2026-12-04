@@ -25,8 +25,9 @@ The driver:
 2. Monitors battery capacity via the power supply subsystem
 3. When capacity ≥ 85% on AC: Sets **inhibit mode** (stops charging, white LED)
 4. When capacity ≤ 80% on AC: Sets **auto mode** (resumes charging)
-5. Polls every 10 seconds
-6. On module unload: Restores normal charging
+5. Responds immediately to `ADP1` power-supply change events when available
+6. Keeps a 10-second periodic check for battery-capacity changes and as a fallback
+7. On module unload: Restores normal charging
 
 ## Features
 
@@ -36,6 +37,7 @@ The driver:
 - ✅ Configurable via `/etc/modprobe.d/` (no recompilation needed)
 - ✅ Preserves battery by limiting charge cycles
 - ✅ Controls the charging LED (white when inhibiting)
+- ✅ Event-driven response to AC adapter changes, with periodic polling retained
 
 ## Installation
 
