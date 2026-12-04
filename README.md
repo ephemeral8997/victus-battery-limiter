@@ -1,12 +1,11 @@
 # HP Victus Battery Charge Limiter
 
-A Linux kernel driver for HP Victus by HP Gaming Laptop 15-fa1xxx that automatically limits battery charging to 85% to preserve battery health.
+A Linux kernel driver for my HP Victus by HP Gaming Laptop 15-fa1xxx that automatically limits battery charging to 85% to preserve battery health.
 
 > **⚠️ Personal Project Disclaimer**  
-> This is a personal project created with AI assistance for my own HP Victus laptop.
-> I have no intention of maintaining this for broader use or making it a "product."  
-> It works for my specific machine (Board 8BB1, BIOS F.23) and may or may not work for yours.  
-> You are free to fork, modify, and adapt it for your needs - no support implied or guaranteed.  
+> This is a personal project created with AI assistance for a specific HP Victus laptop.
+> It is not maintained for broader use. It works for one specific machine (Board 8BB1, BIOS F.23) and may or may not work for yours.  
+> You are free to fork, modify, and adapt it under the GPL-2.0 license - no support implied or guaranteed.  
 > Use at your own risk.
 
 **Driver Language:** C
@@ -189,19 +188,9 @@ sudo rm -rf /usr/src/victus-battery-limiter-0.1.0
   value = 4: Inhibit
 ```
 
-### Why Not `hp-charge-limit-rs`?
+### Notes
 
-This driver differs from `hp-charge-limit-rs`:
-
-| Feature | This Driver | hp-charge-limit-rs |
-|---------|-------------|-------------------|
-| **Implementation** | Kernel module | Userspace daemon |
-| **Dependencies** | None (kernel built-ins) | systemd, acpi_call module |
-| **Process** | Runs in kernel space | Runs as systemd service |
-| **Configuration** | /etc/modprobe.d/ (no recompile) | Config file + CLI |
-| **Auto-load** | systemd service | systemd service |
-| **Overhead** | Minimal (kernel workqueue) | Full userspace process |
-| **Parameters** | Live-changeable via service restart | Requires service restart |
+This is a kernel module approach (runs in kernel space with DKMS). An alternative userspace approach is [hp-charge-limit-rs](https://github.com/kralonur/hp-charge-limit-rs).
 
 ## Troubleshooting
 
@@ -233,7 +222,7 @@ The white LED indicates inhibit mode is active. If you see "Charge mode set to i
 
 ### Conflicts with hp-charge-limit-rs
 
-Unload/disable `hp-charge-limit-rs` before using this driver:
+If you have [hp-charge-limit-rs](https://github.com/kralonur/hp-charge-limit-rs) installed, unload it before using this driver:
 
 ```bash
 sudo systemctl stop hp-charge-limit-rs
@@ -266,17 +255,12 @@ This driver is specifically tailored for the HP Victus 15-fa1xxx. If you have a 
 
 ## License
 
-GPL v2 (same as Linux kernel)
+GPL-2.0 — same as the Linux kernel. You are free to use, modify, and distribute this under the GPL-2.0 terms.
 
 ## Credits
 
-- Reverse-engineered from `hp-charge-limit-rs` by kralonur
-- Inspired by the need for a kernel-native solution
-- Built specifically for HP Victus gaming laptops
-
-## Author
-
-Mazen (@ephemeral8997)
+- Learned the ACPI interface from [hp-charge-limit-rs](https://github.com/kralonur/hp-charge-limit-rs) by kralonur
+- Built with AI
 
 ---
 
