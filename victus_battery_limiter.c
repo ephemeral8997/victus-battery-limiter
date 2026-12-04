@@ -241,42 +241,41 @@ static int hp_victus_read_capacity(struct hp_victus_data *data)
 }
 
 /*
- * Check if AC adapter is online (scan all adapters)
+ * Check if any AC adapter is online by reading sysfs directly
+ * Matches hp-charge-limit-rs logic: scan /sys/class/power_supply/*/online
  */
 static bool hp_victus_on_ac(void)
 {
-	struct class_dev_iter iter;
-	struct device *dev;
-	struct power_supply *psy;
-	union power_supply_propval val;
-	bool online = false;
+	struct file *file;
+	char buf[8];
+	loff_t pos = 0;
+	ssize_t ret;
+	const char *paths[] = {
+		"/sys/class/power_supply/ADP1/online",
+		"/sys/class/power_supply/ACAD/online",
+		"/sys/class/power_supply/AC/online",
+		"/sys/class/power_supply/ADP0/online",
+		NULL
+	};
+	int i;
 
-	/* Iterate through all power supplies to find AC adapters */
-	class_dev_iter_init(&iter, power_supply_class, NULL, NULL);
-	while ((dev = class_dev_iter_next(&iter))) {
-		psy = dev_get_drvdata(dev);
-		if (!psy)
+	for (i = 0; paths[i] != NULL; i++) {
+		file = filp_open(paths[i], O_RDONLY, 0);
+		if (IS_ERR(file))
 			continue;
 
-		/* Check if this is a Mains/USB adapter */
-		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_TYPE, &val) == 0) {
-			if (val.intval != POWER_SUPPLY_TYPE_MAINS &&
-			    val.intval != POWER_SUPPLY_TYPE_USB &&
-			    val.intval != POWER_SUPPLY_TYPE_USB_DCP &&
-			    val.intval != POWER_SUPPLY_TYPE_USB_PD)
-				continue;
-		}
+		ret = kernel_read(file, buf, sizeof(buf) - 1, &pos);
+		filp_close(file, NULL);
 
-		/* Check if adapter is online */
-		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) == 0 &&
-		    val.intval == 1) {
-			online = true;
-			break;
+		if (ret > 0) {
+			buf[ret] = '\0';
+			/* Check if content is "1" (online) */
+			if (buf[0] == '1')
+				return true;
 		}
 	}
-	class_dev_iter_exit(&iter);
 
-	return online;
+	return false;
 }
 
 /*
