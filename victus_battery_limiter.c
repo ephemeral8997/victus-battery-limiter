@@ -242,7 +242,7 @@ static int hp_victus_read_capacity(struct hp_victus_data *data)
 
 /*
  * Check if any AC adapter is online by reading sysfs directly
- * Matches hp-charge-limit-rs logic: scan /sys/class/power_supply/*/online
+ * Matches hp-charge-limit-rs logic: scan /sys/class/power_supply/ * /online
  */
 static bool hp_victus_on_ac(void)
 {
