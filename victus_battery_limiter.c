@@ -146,13 +146,14 @@ static int hp_victus_set_charge_mode(u32 mode)
 	union acpi_object in_objs[4];
 	union acpi_object *out_obj;
 	struct acpi_buffer output = { ACPI_ALLOCATE_BUFFER, NULL };
+	int current_mode;
 	int ret = -EPROTO;
 
 	/* Read-before-write: verify GBCO works before attempting SBCO */
-	ret = hp_victus_read_mode();
-	if (ret < 0) {
+	current_mode = hp_victus_read_mode();
+	if (current_mode < 0) {
 		pr_err("%s: Read verification failed before write\n", DRIVER_NAME);
-		return ret;
+		return current_mode;
 	}
 
 	status = acpi_get_handle(NULL, ACPI_SBCO_METHOD, &handle);
