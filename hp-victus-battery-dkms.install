@@ -1,0 +1,35 @@
+post_install() {
+  echo "==> HP Victus Battery Limiter installed!"
+  echo ""
+  echo "==> The DKMS module has been registered and will be built automatically"
+  echo "    for your current and future kernels via pacman hooks."
+  echo ""
+  echo "==> To load the module now:"
+  echo "    sudo systemctl enable --now hp-victus-battery.service"
+  echo ""
+  echo "==> Default Configuration:"
+  echo "    - Stops charging at: 85%"
+  echo "    - Resumes charging at: 80%"
+  echo "    - Poll interval: 10 seconds"
+  echo ""
+  echo "==> To customize thresholds, create /etc/modprobe.d/hp-victus-battery.conf"
+  echo "    See README.md for details"
+  echo ""
+  echo "==> Check status: dmesg | grep hp_victus"
+}
+
+post_upgrade() {
+  echo "==> HP Victus Battery Limiter upgraded!"
+  echo "==> DKMS will rebuild the module automatically via pacman hooks"
+  echo ""
+  echo "==> If the module is currently loaded, restart the service:"
+  echo "    sudo systemctl restart hp-victus-battery.service"
+}
+
+post_remove() {
+  echo "==> HP Victus Battery Limiter removed"
+  echo "==> If you enabled the service, disable it manually:"
+  echo "    sudo systemctl disable --now hp-victus-battery.service"
+  echo ""
+  echo "==> DKMS will remove the module automatically via pacman hooks"
+}

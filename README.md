@@ -1,0 +1,282 @@
+# HP Victus Battery Charge Limiter
+
+A Linux kernel driver for HP Victus by HP Gaming Laptop 15-fa1xxx that automatically limits battery charging to 85% to preserve battery health.
+
+> **⚠️ Personal Project Disclaimer**  
+> This is a personal project created with AI assistance (Claude Sonnet 4.5) for my own HP Victus laptop.
+> I have no intention of maintaining this for broader use or making it a "product."  
+> It works for my specific machine (Board 8BB1, BIOS F.23) and may or may not work for yours.  
+> You are free to fork, modify, and adapt it for your needs - no support implied or guaranteed.  
+> Use at your own risk.
+
+**Driver Language:** C (not Rust - there's a .rs file for future reference but the actual driver is C)
+
+## Overview
+
+This driver monitors your battery level and automatically stops charging at 85%, resuming at 80%. It runs entirely in kernel space with a simple systemd service to load it at boot.
+
+**Hardware Compatibility:**
+- **Tested on:** HP Victus by HP Gaming Laptop 15-fa1xxx (Board 8BB1, BIOS F.23)
+- **May work on:** Other HP Victus models using SBCO/GBCO ACPI interface
+
+## How It Works
+
+The driver:
+1. Calls ACPI methods `\_SB.WMID.SBCO` and `\_SB.WMID.GBCO` directly from kernel space
+2. Monitors battery capacity via the power supply subsystem
+3. When capacity ≥ 85% on AC: Sets **inhibit mode** (stops charging, white LED)
+4. When capacity ≤ 80% on AC: Sets **auto mode** (resumes charging)
+5. Polls every 10 seconds
+6. On module unload: Restores normal charging
+
+## Features
+
+- ✅ Pure kernel driver (no userspace daemon)
+- ✅ DKMS support (auto-rebuilds on kernel updates)
+- ✅ Auto-loads on boot via systemd service
+- ✅ Configurable via `/etc/modprobe.d/` (no recompilation needed)
+- ✅ Arch Linux PKGBUILD included
+- ✅ Preserves battery by limiting charge cycles
+- ✅ Controls the charging LED (white when inhibiting)
+
+## Installation
+
+### Quick Install (Arch Linux)
+
+```bash
+cd driver/
+makepkg -si
+```
+
+This will:
+- Build and install the DKMS module
+- Install and enable the systemd service
+- Module loads immediately with default thresholds (85% stop, 80% resume)
+
+### Manual Installation
+
+```bash
+# Install dependencies (DKMS will handle kernel headers automatically)
+sudo pacman -S dkms
+
+# Build the module
+cd driver/
+make
+
+# Test load (optional)
+sudo insmod hp_victus_battery.ko
+
+# Check if it's working
+dmesg | grep hp_victus
+
+# Install via DKMS
+sudo mkdir -p /usr/src/hp-victus-battery-1.0
+sudo cp hp_victus_battery.c Makefile dkms.conf /usr/src/hp-victus-battery-1.0/
+sudo dkms add -m hp-victus-battery -v 1.0
+sudo dkms build -m hp-victus-battery -v 1.0
+sudo dkms install -m hp-victus-battery -v 1.0
+
+# Install and enable systemd service
+sudo cp hp-victus-battery.service /usr/lib/systemd/system/
+sudo systemctl enable --now hp-victus-battery.service
+```
+
+## Usage
+
+### Check Status
+
+```bash
+# Check if module is loaded
+lsmod | grep hp_victus
+
+# View driver logs
+dmesg | grep hp_victus
+
+# Check current battery status
+cat /sys/class/power_supply/BAT0/capacity
+cat /sys/class/power_supply/BAT0/status
+```
+
+### Expected Output
+
+When charging stops at 85%:
+```
+[  123.456] hp_victus_battery: Battery at 85%, stopping charge
+[  123.457] hp_victus_battery: Charge mode set to inhibit
+```
+
+When charging resumes at 80%:
+```
+[  456.789] hp_victus_battery: Battery at 80%, resuming charge
+[  456.790] hp_victus_battery: Charge mode set to auto
+```
+
+### Customize Thresholds
+
+**The driver uses default thresholds: 85% stop, 80% resume, with a 10-second poll interval.**
+
+If you want to change these, create `/etc/modprobe.d/hp-victus-battery.conf`:
+
+```bash
+sudo nano /etc/modprobe.d/hp-victus-battery.conf
+```
+
+Add the following content (adjust values as needed):
+
+```bash
+# Stop charging when battery reaches this percentage (1-100)
+options hp_victus_battery charge_stop_threshold=90
+
+# Resume charging when battery drops to this percentage (1-100)
+options hp_victus_battery charge_start_threshold=85
+
+# How often to check battery level (seconds, 1-300)
+options hp_victus_battery poll_interval_sec=10
+```
+
+After editing, reload the module:
+```bash
+sudo systemctl restart hp-victus-battery.service
+```
+
+Or manually:
+```bash
+sudo rmmod hp_victus_battery
+sudo modprobe hp_victus_battery
+```
+
+## Uninstallation
+
+```bash
+# Stop and disable the service
+sudo systemctl stop hp-victus-battery.service
+sudo systemctl disable hp-victus-battery.service
+
+# Remove the module
+sudo rmmod hp_victus_battery
+
+# Remove DKMS module
+sudo dkms remove hp-victus-battery/1.0 --all
+
+# Remove configuration (Arch)
+sudo pacman -R hp-victus-battery-dkms
+
+# Or manually
+sudo rm /etc/modprobe.d/hp-victus-battery.conf
+sudo rm /usr/lib/systemd/system/hp-victus-battery.service
+sudo rm -rf /usr/src/hp-victus-battery-1.0
+```
+
+## Technical Details
+
+### ACPI Interface
+
+**Write (Set Mode):**
+```
+\_SB.WMID.SBCO(0x0, mode, 0x0, 0x0)
+  mode = 0x0: Auto (normal charging)
+  mode = 0x5: Inhibit (stop charging)
+```
+
+**Read (Get Status):**
+```
+\_SB.WMID.GBCO()
+  Returns: [status, size, {value, 0xff, 0x00, 0x00}]
+  value = 0: Auto
+  value = 1: Charging
+  value = 4: Inhibit
+```
+
+### Why Not `hp-charge-limit-rs`?
+
+This driver differs from `hp-charge-limit-rs`:
+
+| Feature | This Driver | hp-charge-limit-rs |
+|---------|-------------|-------------------|
+| **Implementation** | Kernel module | Userspace daemon |
+| **Dependencies** | None (kernel built-ins) | systemd, acpi_call module |
+| **Process** | Runs in kernel space | Runs as systemd service |
+| **Configuration** | /etc/modprobe.d/ (no recompile) | Config file + CLI |
+| **Auto-load** | systemd service | systemd service |
+| **Overhead** | Minimal (kernel workqueue) | Full userspace process |
+| **Parameters** | Live-changeable via service restart | Requires service restart |
+
+## Troubleshooting
+
+### Module won't load
+
+```bash
+# Check if ACPI method exists
+sudo grep -r "WMID" /sys/firmware/acpi/tables/DSDT
+```
+
+If not found, your laptop may not support this interface.
+
+### Driver not limiting charge
+
+```bash
+# Check if on AC power
+cat /sys/class/power_supply/ADP1/online  # Should be "1"
+
+# Check battery capacity
+cat /sys/class/power_supply/BAT0/capacity
+
+# Check driver state
+dmesg | tail -50 | grep hp_victus
+```
+
+### Charging LED doesn't turn white
+
+The white LED indicates inhibit mode is active. If you see "Charge mode set to inhibit" in dmesg but no white LED, your firmware may handle LED differently.
+
+### Conflicts with hp-charge-limit-rs
+
+Unload/disable `hp-charge-limit-rs` before using this driver:
+
+```bash
+sudo systemctl stop hp-charge-limit-rs
+sudo systemctl disable hp-charge-limit-rs
+sudo pacman -R hp-charge-limit-rs
+```
+
+## Development
+
+### Project Structure
+
+```
+driver/
+├── hp_victus_battery.c       # Main driver source
+├── Makefile                   # Build configuration
+├── dkms.conf                  # DKMS configuration
+├── PKGBUILD                   # Arch Linux package
+├── hp-victus-battery.conf     # modules-load.d config
+├── hp-victus-battery.service  # systemd service (optional)
+└── README.md                  # This file
+```
+
+### Contributing
+
+This driver is specifically tailored for the HP Victus 15-fa1xxx. If you have a different HP laptop and want to adapt it:
+
+1. Determine your ACPI interface (SBCC/GBCC vs SBCO/GBCO)
+2. Test with `/proc/acpi/call` first
+3. Modify the ACPI method names and argument format
+4. Submit your changes!
+
+## License
+
+GPL v2 (same as Linux kernel)
+
+## Credits
+
+- Reverse-engineered from `hp-charge-limit-rs` by kralonur
+- Inspired by the need for a kernel-native solution
+- Built specifically for HP Victus gaming laptops
+
+## Author
+
+Mazen (@ephemeral8997)
+
+---
+
+**Warning:** This driver directly manipulates battery charging firmware. While it uses the same ACPI methods as HP's official tools, use at your own risk. Always maintain backups and monitor battery behavior after installation.

@@ -1,0 +1,12 @@
+[Unit]
+Description=HP Victus Battery Charge Limiter
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/modprobe hp_victus_battery
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
