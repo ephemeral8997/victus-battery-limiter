@@ -69,6 +69,9 @@ struct hp_victus_data {
 	struct power_supply *battery_psy;
 	struct mutex lock;
 	bool failing; /* Last write failed, suppress repeated error events */
+	bool capacity_error_reported;
+	bool ac_error_reported;
+	bool ac_offline_reported;
 };
 
 static struct hp_victus_data *driver_data;
@@ -102,27 +105,29 @@ static int hp_victus_read_mode(void)
 	out_obj = output.pointer;
 	
 	/* Expected reply: [status, size, {mode, 0xff, 0, 0}] */
-	if (out_obj && out_obj->type == ACPI_TYPE_PACKAGE) {
-		if (out_obj->package.count >= 3) {
-			union acpi_object *status_elem = &out_obj->package.elements[0];
-			union acpi_object *size_elem = &out_obj->package.elements[1];
-			union acpi_object *data_elem = &out_obj->package.elements[2];
-			
-			/* Check status == 0, size == 4 */
-			if (status_elem->type == ACPI_TYPE_INTEGER && 
-			    status_elem->integer.value == 0 &&
-			    size_elem->type == ACPI_TYPE_INTEGER &&
-			    size_elem->integer.value == 4 &&
-			    data_elem->type == ACPI_TYPE_BUFFER &&
-			    data_elem->buffer.length >= 1) {
-				mode = data_elem->buffer.pointer[0];
-			} else if (status_elem->type == ACPI_TYPE_INTEGER &&
-				   status_elem->integer.value != 0) {
-				pr_warn("%s: GBCO returned error status: 0x%llx\n",
-					DRIVER_NAME, status_elem->integer.value);
-			}
+	if (out_obj && out_obj->type == ACPI_TYPE_PACKAGE &&
+	    out_obj->package.count == 3) {
+		union acpi_object *status_elem = &out_obj->package.elements[0];
+		union acpi_object *size_elem = &out_obj->package.elements[1];
+		union acpi_object *data_elem = &out_obj->package.elements[2];
+
+		if (status_elem->type == ACPI_TYPE_INTEGER &&
+		    status_elem->integer.value == 0 &&
+		    size_elem->type == ACPI_TYPE_INTEGER &&
+		    size_elem->integer.value == 4 &&
+		    data_elem->type == ACPI_TYPE_BUFFER &&
+		    data_elem->buffer.length == 4 &&
+		    data_elem->buffer.pointer) {
+			mode = data_elem->buffer.pointer[0];
+		} else if (status_elem->type == ACPI_TYPE_INTEGER &&
+			   status_elem->integer.value != 0) {
+			pr_warn("%s: GBCO returned error status: 0x%llx\n",
+				DRIVER_NAME, status_elem->integer.value);
 		}
 	}
+
+	if (mode < 0)
+		pr_err("%s: GBCO returned an unexpected reply\n", DRIVER_NAME);
 
 	kfree(output.pointer);
 	return mode;
@@ -141,7 +146,7 @@ static int hp_victus_set_charge_mode(u32 mode)
 	union acpi_object in_objs[4];
 	union acpi_object *out_obj;
 	struct acpi_buffer output = { ACPI_ALLOCATE_BUFFER, NULL };
-	int ret = 0;
+	int ret = -EPROTO;
 
 	/* Read-before-write: verify GBCO works before attempting SBCO */
 	ret = hp_victus_read_mode();
@@ -180,42 +185,40 @@ static int hp_victus_set_charge_mode(u32 mode)
 	out_obj = output.pointer;
 	
 	/* Expected reply: [status, size] or [status, size, {buffer}] */
-	if (out_obj && out_obj->type == ACPI_TYPE_PACKAGE) {
-		if (out_obj->package.count >= 2) {
-			union acpi_object *status_elem = &out_obj->package.elements[0];
-			union acpi_object *size_elem = &out_obj->package.elements[1];
-			
-			if (status_elem->type == ACPI_TYPE_INTEGER) {
-				if (status_elem->integer.value != 0) {
-					pr_warn("%s: SBCO returned error status: 0x%llx\n",
-						DRIVER_NAME, status_elem->integer.value);
-					ret = -EIO;
-				} else if (size_elem->type == ACPI_TYPE_INTEGER &&
-					   size_elem->integer.value != 0) {
-					pr_warn("%s: SBCO unexpected write reply size: %lld\n",
-						DRIVER_NAME, size_elem->integer.value);
-					ret = -EIO;
-				}
-			}
-			
-			/* Check optional status buffer if present */
-			if (ret == 0 && out_obj->package.count >= 3) {
-				union acpi_object *data_elem = &out_obj->package.elements[2];
-				if (data_elem->type == ACPI_TYPE_BUFFER &&
-				    data_elem->buffer.length >= 4) {
-					u32 fw_status = data_elem->buffer.pointer[0] |
-						       (data_elem->buffer.pointer[1] << 8) |
-						       (data_elem->buffer.pointer[2] << 16) |
-						       (data_elem->buffer.pointer[3] << 24);
-					if (fw_status != 0) {
-						pr_warn("%s: Firmware status error: 0x%x\n",
-							DRIVER_NAME, fw_status);
-						ret = -EIO;
-					}
-				}
+	if (out_obj && out_obj->type == ACPI_TYPE_PACKAGE &&
+	    out_obj->package.count == 3) {
+		union acpi_object *status_elem = &out_obj->package.elements[0];
+		union acpi_object *size_elem = &out_obj->package.elements[1];
+		union acpi_object *data_elem = &out_obj->package.elements[2];
+
+		if (status_elem->type == ACPI_TYPE_INTEGER &&
+		    size_elem->type == ACPI_TYPE_INTEGER &&
+		    data_elem->type == ACPI_TYPE_BUFFER &&
+		    data_elem->buffer.length == 4 &&
+		    data_elem->buffer.pointer) {
+			u32 fw_status = (u32)data_elem->buffer.pointer[0] |
+					((u32)data_elem->buffer.pointer[1] << 8) |
+					((u32)data_elem->buffer.pointer[2] << 16) |
+					((u32)data_elem->buffer.pointer[3] << 24);
+
+			if (status_elem->integer.value == 0 &&
+			    size_elem->integer.value == 0 &&
+			    fw_status == 0)
+				ret = 0;
+			else {
+				ret = -EIO;
+				pr_err("%s: SBCO returned firmware error "
+				       "(status=%lld, size=%lld, data=0x%x)\n",
+				       DRIVER_NAME,
+				       status_elem->integer.value,
+				       size_elem->integer.value,
+				       fw_status);
 			}
 		}
 	}
+
+	if (ret == -EPROTO)
+		pr_err("%s: SBCO returned an unexpected reply\n", DRIVER_NAME);
 
 	kfree(output.pointer);
 	return ret;
@@ -240,42 +243,23 @@ static int hp_victus_read_capacity(struct hp_victus_data *data)
 	return val.intval;
 }
 
-/*
- * Check if any AC adapter is online by reading sysfs directly
- * Matches hp-charge-limit-rs logic: scan /sys/class/power_supply/ * /online
- */
-static bool hp_victus_on_ac(void)
+static int hp_victus_on_ac(bool *on_ac)
 {
-	struct file *file;
-	char buf[8];
-	loff_t pos = 0;
-	ssize_t ret;
-	const char *paths[] = {
-		"/sys/class/power_supply/ADP1/online",
-		"/sys/class/power_supply/ACAD/online",
-		"/sys/class/power_supply/AC/online",
-		"/sys/class/power_supply/ADP0/online",
-		NULL
-	};
-	int i;
+	struct power_supply *ac_psy;
+	union power_supply_propval val;
+	int ret;
 
-	for (i = 0; paths[i] != NULL; i++) {
-		file = filp_open(paths[i], O_RDONLY, 0);
-		if (IS_ERR(file))
-			continue;
+	ac_psy = power_supply_get_by_name("ADP1");
+	if (!ac_psy)
+		return -ENODEV;
 
-		ret = kernel_read(file, buf, sizeof(buf) - 1, &pos);
-		filp_close(file, NULL);
+	ret = power_supply_get_property(ac_psy, POWER_SUPPLY_PROP_ONLINE, &val);
+	power_supply_put(ac_psy);
+	if (ret)
+		return ret;
 
-		if (ret > 0) {
-			buf[ret] = '\0';
-			/* Check if content is "1" (online) */
-			if (buf[0] == '1')
-				return true;
-		}
-	}
-
-	return false;
+	*on_ac = val.intval != 0;
+	return 0;
 }
 
 /*
@@ -351,19 +335,37 @@ static void hp_victus_monitor_work(struct work_struct *work)
 	struct hp_victus_data *data = container_of(work, struct hp_victus_data,
 						   monitor_work.work);
 	int capacity;
+	int ret;
 	bool on_ac;
 
 	capacity = hp_victus_read_capacity(data);
 	if (capacity < 0) {
-		pr_debug("%s: Failed to read capacity: %d\n", DRIVER_NAME, capacity);
+		if (!data->capacity_error_reported)
+			pr_err("%s: Cannot read battery capacity: %d\n",
+			       DRIVER_NAME, capacity);
+		data->capacity_error_reported = true;
 		goto reschedule;
 	}
+	data->capacity_error_reported = false;
 
-	on_ac = hp_victus_on_ac();
-	if (!on_ac) {
-		/* On battery: nothing charges, leave mode alone */
+	ret = hp_victus_on_ac(&on_ac);
+	if (ret) {
+		if (!data->ac_error_reported)
+			pr_err("%s: Cannot read ADP1 online state: %d\n",
+			       DRIVER_NAME, ret);
+		data->ac_error_reported = true;
 		goto reschedule;
 	}
+	data->ac_error_reported = false;
+
+	if (!on_ac) {
+		if (!data->ac_offline_reported)
+			pr_info("%s: AC adapter offline; leaving firmware mode unchanged\n",
+				DRIVER_NAME);
+		data->ac_offline_reported = true;
+		goto reschedule;
+	}
+	data->ac_offline_reported = false;
 
 	mutex_lock(&data->lock);
 
