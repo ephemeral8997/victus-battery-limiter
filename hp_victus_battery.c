@@ -18,7 +18,7 @@
 #include <linux/delay.h>
 
 #define DRIVER_NAME "hp_victus_battery"
-#define DRIVER_VERSION "1.0"
+#define DRIVER_VERSION "0.1.0"
 
 /* Default thresholds - can be overridden via module parameters */
 static int charge_stop_threshold = 85;
@@ -312,4 +312,4 @@ MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Mazen");
 MODULE_DESCRIPTION("HP Victus Battery Charge Limiter (auto-stop at 85%)");
 MODULE_VERSION(DRIVER_VERSION);
-MODULE_ALIAS("platform:hp-victus-battery");
+MODULE_ALIAS("platform:victus-battery-limiter");

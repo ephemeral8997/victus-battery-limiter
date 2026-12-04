@@ -1,0 +1,22 @@
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+.*.cmd
+*.symvers
+*.order
+*.cmd
+modules.order
+Module.symvers
+.tmp_versions/
+*.dwo
+*.d
+*.gcno
+*.gcda
+
+# packaging leftovers
+*.pkg.tar.*
+src/
+pkg/
+*.log

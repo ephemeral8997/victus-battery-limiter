@@ -3,13 +3,13 @@
 A Linux kernel driver for HP Victus by HP Gaming Laptop 15-fa1xxx that automatically limits battery charging to 85% to preserve battery health.
 
 > **⚠️ Personal Project Disclaimer**  
-> This is a personal project created with AI assistance (Claude Sonnet 4.5) for my own HP Victus laptop.
+> This is a personal project created with AI assistance for my own HP Victus laptop.
 > I have no intention of maintaining this for broader use or making it a "product."  
 > It works for my specific machine (Board 8BB1, BIOS F.23) and may or may not work for yours.  
 > You are free to fork, modify, and adapt it for your needs - no support implied or guaranteed.  
 > Use at your own risk.
 
-**Driver Language:** C (not Rust - there's a .rs file for future reference but the actual driver is C)
+**Driver Language:** C
 
 ## Overview
 
@@ -35,7 +35,6 @@ The driver:
 - ✅ DKMS support (auto-rebuilds on kernel updates)
 - ✅ Auto-loads on boot via systemd service
 - ✅ Configurable via `/etc/modprobe.d/` (no recompilation needed)
-- ✅ Arch Linux PKGBUILD included
 - ✅ Preserves battery by limiting charge cycles
 - ✅ Controls the charging LED (white when inhibiting)
 
@@ -43,15 +42,17 @@ The driver:
 
 ### Quick Install (Arch Linux)
 
+The PKGBUILD lives outside this repo and fetches the source from GitHub. With it in the current directory:
+
 ```bash
-cd driver/
 makepkg -si
 ```
 
-This will:
-- Build and install the DKMS module
-- Install and enable the systemd service
-- Module loads immediately with default thresholds (85% stop, 80% resume)
+This installs the DKMS sources and the systemd unit. Then enable it:
+
+```bash
+sudo systemctl enable --now victus-battery-limiter.service
+```
 
 ### Manual Installation
 
@@ -70,15 +71,16 @@ sudo insmod hp_victus_battery.ko
 dmesg | grep hp_victus
 
 # Install via DKMS
-sudo mkdir -p /usr/src/hp-victus-battery-1.0
-sudo cp hp_victus_battery.c Makefile dkms.conf /usr/src/hp-victus-battery-1.0/
-sudo dkms add -m hp-victus-battery -v 1.0
-sudo dkms build -m hp-victus-battery -v 1.0
-sudo dkms install -m hp-victus-battery -v 1.0
+sudo mkdir -p /usr/src/victus-battery-limiter-0.1.0
+sudo cp hp_victus_battery.c Makefile dkms.conf /usr/src/victus-battery-limiter-0.1.0/
+sudo sed -i 's/@_PKGBASE@/victus-battery-limiter/; s/@PKGVER@/0.1.0/' /usr/src/victus-battery-limiter-0.1.0/dkms.conf
+sudo dkms add -m victus-battery-limiter -v 0.1.0
+sudo dkms build -m victus-battery-limiter -v 0.1.0
+sudo dkms install -m victus-battery-limiter -v 0.1.0
 
 # Install and enable systemd service
-sudo cp hp-victus-battery.service /usr/lib/systemd/system/
-sudo systemctl enable --now hp-victus-battery.service
+sudo cp victus-battery-limiter.service /usr/lib/systemd/system/
+sudo systemctl enable --now victus-battery-limiter.service
 ```
 
 ## Usage
@@ -115,10 +117,10 @@ When charging resumes at 80%:
 
 **The driver uses default thresholds: 85% stop, 80% resume, with a 10-second poll interval.**
 
-If you want to change these, create `/etc/modprobe.d/hp-victus-battery.conf`:
+If you want to change these, create `/etc/modprobe.d/victus-battery-limiter.conf`:
 
 ```bash
-sudo nano /etc/modprobe.d/hp-victus-battery.conf
+sudo nano /etc/modprobe.d/victus-battery-limiter.conf
 ```
 
 Add the following content (adjust values as needed):
@@ -136,7 +138,7 @@ options hp_victus_battery poll_interval_sec=10
 
 After editing, reload the module:
 ```bash
-sudo systemctl restart hp-victus-battery.service
+sudo systemctl restart victus-battery-limiter.service
 ```
 
 Or manually:
@@ -149,22 +151,22 @@ sudo modprobe hp_victus_battery
 
 ```bash
 # Stop and disable the service
-sudo systemctl stop hp-victus-battery.service
-sudo systemctl disable hp-victus-battery.service
+sudo systemctl stop victus-battery-limiter.service
+sudo systemctl disable victus-battery-limiter.service
 
 # Remove the module
 sudo rmmod hp_victus_battery
 
 # Remove DKMS module
-sudo dkms remove hp-victus-battery/1.0 --all
+sudo dkms remove victus-battery-limiter/0.1.0 --all
 
 # Remove configuration (Arch)
-sudo pacman -R hp-victus-battery-dkms
+sudo pacman -R victus-battery-limiter-dkms
 
 # Or manually
-sudo rm /etc/modprobe.d/hp-victus-battery.conf
-sudo rm /usr/lib/systemd/system/hp-victus-battery.service
-sudo rm -rf /usr/src/hp-victus-battery-1.0
+sudo rm /etc/modprobe.d/victus-battery-limiter.conf
+sudo rm /usr/lib/systemd/system/victus-battery-limiter.service
+sudo rm -rf /usr/src/victus-battery-limiter-0.1.0
 ```
 
 ## Technical Details
@@ -248,9 +250,8 @@ driver/
 ├── hp_victus_battery.c       # Main driver source
 ├── Makefile                   # Build configuration
 ├── dkms.conf                  # DKMS configuration
-├── PKGBUILD                   # Arch Linux package
-├── hp-victus-battery.conf     # modules-load.d config
-├── hp-victus-battery.service  # systemd service (optional)
+├── victus-battery-limiter.service  # systemd unit that loads the module
+├── LICENSE                    # GPL-2.0
 └── README.md                  # This file
 ```
 
