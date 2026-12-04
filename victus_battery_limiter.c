@@ -42,30 +42,98 @@ MODULE_PARM_DESC(poll_interval_sec, "Polling interval in seconds (default: 10)")
 #define MODE_AUTO 0x0
 #define MODE_INHIBIT 0x5
 
-/* GBCO return values */
+/* GBCO return values (first byte of returned buffer) */
 #define REPORTED_AUTO 0
 #define REPORTED_CHARGING 1
+#define REPORTED_DISCHARGING 2
+#define REPORTED_HOLD 3
 #define REPORTED_INHIBIT 4
+#define REPORTED_INHIBIT_VARIANT 5
+#define REPORTED_NO_BATTERY 0xFF
 
-enum charge_state {
+/*
+ * State machine matching hp-charge-limit-rs logic:
+ * - STARTING: Initial state, sets mode based on current capacity
+ * - CHARGING: Battery charging (mode=auto), waiting to reach stop threshold
+ * - LIMITING: Charge stopped (mode=inhibit), waiting to reach start threshold
+ */
+enum limiter_state {
+	STATE_STARTING,
 	STATE_CHARGING,
 	STATE_LIMITING,
 };
 
 struct hp_victus_data {
 	struct delayed_work monitor_work;
-	enum charge_state state;
+	enum limiter_state state;
 	struct power_supply *battery_psy;
 	struct mutex lock;
+	bool failing; /* Last write failed, suppress repeated error events */
 };
 
 static struct hp_victus_data *driver_data;
 
 /*
- * Call ACPI SBCO method to set charge mode
- * Args: arg0=0x0, arg1=mode (0x0=auto, 0x5=inhibit), arg2=0x0, arg3=0x0
+ * Read current charge mode from firmware via GBCO
+ * Returns: mode byte (0=auto, 1=charging, 4=inhibit, etc.) or negative error
  */
-static int hp_victus_set_charge_mode(bool inhibit)
+static int hp_victus_read_mode(void)
+{
+	acpi_handle handle;
+	acpi_status status;
+	struct acpi_buffer output = { ACPI_ALLOCATE_BUFFER, NULL };
+	union acpi_object *out_obj;
+	int mode = -EIO;
+
+	status = acpi_get_handle(NULL, ACPI_GBCO_METHOD, &handle);
+	if (ACPI_FAILURE(status)) {
+		pr_err("%s: Failed to get ACPI handle for %s\n",
+		       DRIVER_NAME, ACPI_GBCO_METHOD);
+		return -ENODEV;
+	}
+
+	status = acpi_evaluate_object(handle, NULL, NULL, &output);
+	if (ACPI_FAILURE(status)) {
+		pr_err("%s: ACPI call %s failed: %d\n",
+		       DRIVER_NAME, ACPI_GBCO_METHOD, status);
+		return -EIO;
+	}
+
+	out_obj = output.pointer;
+	
+	/* Expected reply: [status, size, {mode, 0xff, 0, 0}] */
+	if (out_obj && out_obj->type == ACPI_TYPE_PACKAGE) {
+		if (out_obj->package.count >= 3) {
+			union acpi_object *status_elem = &out_obj->package.elements[0];
+			union acpi_object *size_elem = &out_obj->package.elements[1];
+			union acpi_object *data_elem = &out_obj->package.elements[2];
+			
+			/* Check status == 0, size == 4 */
+			if (status_elem->type == ACPI_TYPE_INTEGER && 
+			    status_elem->integer.value == 0 &&
+			    size_elem->type == ACPI_TYPE_INTEGER &&
+			    size_elem->integer.value == 4 &&
+			    data_elem->type == ACPI_TYPE_BUFFER &&
+			    data_elem->buffer.length >= 1) {
+				mode = data_elem->buffer.pointer[0];
+			} else if (status_elem->type == ACPI_TYPE_INTEGER &&
+				   status_elem->integer.value != 0) {
+				pr_warn("%s: GBCO returned error status: 0x%llx\n",
+					DRIVER_NAME, status_elem->integer.value);
+			}
+		}
+	}
+
+	kfree(output.pointer);
+	return mode;
+}
+
+/*
+ * Set charge mode via SBCO, with read-before-write verification
+ * Args: arg0=0x0, arg1=mode (0x0=auto, 0x5=inhibit), arg2=0x0, arg3=0x0
+ * Returns: 0 on success, negative error code on failure
+ */
+static int hp_victus_set_charge_mode(u32 mode)
 {
 	acpi_handle handle;
 	acpi_status status;
@@ -73,8 +141,14 @@ static int hp_victus_set_charge_mode(bool inhibit)
 	union acpi_object in_objs[4];
 	union acpi_object *out_obj;
 	struct acpi_buffer output = { ACPI_ALLOCATE_BUFFER, NULL };
-	u32 mode = inhibit ? MODE_INHIBIT : MODE_AUTO;
 	int ret = 0;
+
+	/* Read-before-write: verify GBCO works before attempting SBCO */
+	ret = hp_victus_read_mode();
+	if (ret < 0) {
+		pr_err("%s: Read verification failed before write\n", DRIVER_NAME);
+		return ret;
+	}
 
 	status = acpi_get_handle(NULL, ACPI_SBCO_METHOD, &handle);
 	if (ACPI_FAILURE(status)) {
@@ -104,22 +178,46 @@ static int hp_victus_set_charge_mode(bool inhibit)
 	}
 
 	out_obj = output.pointer;
+	
+	/* Expected reply: [status, size] or [status, size, {buffer}] */
 	if (out_obj && out_obj->type == ACPI_TYPE_PACKAGE) {
-		if (out_obj->package.count >= 1) {
-			union acpi_object *elem = &out_obj->package.elements[0];
-			if (elem->type == ACPI_TYPE_INTEGER && elem->integer.value != 0) {
-				pr_warn("%s: ACPI method returned error: 0x%llx\n",
-					DRIVER_NAME, elem->integer.value);
-				ret = -EIO;
+		if (out_obj->package.count >= 2) {
+			union acpi_object *status_elem = &out_obj->package.elements[0];
+			union acpi_object *size_elem = &out_obj->package.elements[1];
+			
+			if (status_elem->type == ACPI_TYPE_INTEGER) {
+				if (status_elem->integer.value != 0) {
+					pr_warn("%s: SBCO returned error status: 0x%llx\n",
+						DRIVER_NAME, status_elem->integer.value);
+					ret = -EIO;
+				} else if (size_elem->type == ACPI_TYPE_INTEGER &&
+					   size_elem->integer.value != 0) {
+					pr_warn("%s: SBCO unexpected write reply size: %lld\n",
+						DRIVER_NAME, size_elem->integer.value);
+					ret = -EIO;
+				}
+			}
+			
+			/* Check optional status buffer if present */
+			if (ret == 0 && out_obj->package.count >= 3) {
+				union acpi_object *data_elem = &out_obj->package.elements[2];
+				if (data_elem->type == ACPI_TYPE_BUFFER &&
+				    data_elem->buffer.length >= 4) {
+					u32 fw_status = data_elem->buffer.pointer[0] |
+						       (data_elem->buffer.pointer[1] << 8) |
+						       (data_elem->buffer.pointer[2] << 16) |
+						       (data_elem->buffer.pointer[3] << 24);
+					if (fw_status != 0) {
+						pr_warn("%s: Firmware status error: 0x%x\n",
+							DRIVER_NAME, fw_status);
+						ret = -EIO;
+					}
+				}
 			}
 		}
 	}
 
 	kfree(output.pointer);
-
-	pr_info("%s: Charge mode set to %s\n", 
-	        DRIVER_NAME, inhibit ? "inhibit" : "auto");
-
 	return ret;
 }
 
@@ -143,30 +241,111 @@ static int hp_victus_read_capacity(struct hp_victus_data *data)
 }
 
 /*
- * Check if AC adapter is online
+ * Check if AC adapter is online (scan all adapters)
  */
 static bool hp_victus_on_ac(void)
 {
+	struct class_dev_iter iter;
+	struct device *dev;
 	struct power_supply *psy;
 	union power_supply_propval val;
 	bool online = false;
 
-	psy = power_supply_get_by_name("ADP1");
-	if (!psy) {
-		psy = power_supply_get_by_name("AC");
+	/* Iterate through all power supplies to find AC adapters */
+	class_dev_iter_init(&iter, power_supply_class, NULL, NULL);
+	while ((dev = class_dev_iter_next(&iter))) {
+		psy = dev_get_drvdata(dev);
 		if (!psy)
-			return false;
+			continue;
+
+		/* Check if this is a Mains/USB adapter */
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_TYPE, &val) == 0) {
+			if (val.intval != POWER_SUPPLY_TYPE_MAINS &&
+			    val.intval != POWER_SUPPLY_TYPE_USB &&
+			    val.intval != POWER_SUPPLY_TYPE_USB_DCP &&
+			    val.intval != POWER_SUPPLY_TYPE_USB_PD)
+				continue;
+		}
+
+		/* Check if adapter is online */
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) == 0 &&
+		    val.intval == 1) {
+			online = true;
+			break;
+		}
 	}
+	class_dev_iter_exit(&iter);
 
-	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) == 0)
-		online = (val.intval == 1);
-
-	power_supply_put(psy);
 	return online;
 }
 
 /*
- * Main monitoring logic - check battery and control charging
+ * Attempt to set mode; tracks failing state to suppress repeated error events
+ */
+static int hp_victus_attempt_set_mode(struct hp_victus_data *data, u32 mode, 
+                                      const char *label, int capacity)
+{
+	int ret = hp_victus_set_charge_mode(mode);
+	
+	if (ret == 0) {
+		data->failing = false;
+		pr_info("%s: %s: cap=%d%% -> mode=%s\n", 
+		        DRIVER_NAME, label, capacity,
+		        mode == MODE_INHIBIT ? "inhibit" : "auto");
+		return 0;
+	} else {
+		if (!data->failing) {
+			pr_err("%s: %s: cap=%d%% -> mode=%s FAILED: %d\n",
+			       DRIVER_NAME, label, capacity,
+			       mode == MODE_INHIBIT ? "inhibit" : "auto", ret);
+		}
+		data->failing = true;
+		return ret;
+	}
+}
+
+/*
+ * Re-assert mode on every tick (repairs mode changed externally)
+ */
+static void hp_victus_reassert(struct hp_victus_data *data, u32 mode)
+{
+	int ret = hp_victus_set_charge_mode(mode);
+	if (ret != 0 && !data->failing) {
+		pr_err("%s: Failed to reassert mode=%s: %d\n",
+		       DRIVER_NAME, mode == MODE_INHIBIT ? "inhibit" : "auto", ret);
+		data->failing = true;
+	}
+}
+
+/*
+ * Enter state: set mode unconditionally based on capacity
+ * Used at startup and when transitioning states
+ */
+static void hp_victus_enter_state(struct hp_victus_data *data, int capacity)
+{
+	u32 mode;
+	const char *label;
+	enum limiter_state new_state;
+
+	if (capacity <= charge_start_threshold) {
+		mode = MODE_AUTO;
+		new_state = STATE_CHARGING;
+		label = (data->state == STATE_STARTING) ? "start" : "resume";
+	} else {
+		mode = MODE_INHIBIT;
+		new_state = STATE_LIMITING;
+		label = "start";
+	}
+
+	if (hp_victus_attempt_set_mode(data, mode, label, capacity) == 0) {
+		data->state = new_state;
+	}
+	/* If write fails, stay in current state and retry next tick */
+}
+
+/*
+ * Main monitoring logic - state machine with mode re-assertion
+ * Matches hp-charge-limit-rs limiter.rs logic
  */
 static void hp_victus_monitor_work(struct work_struct *work)
 {
@@ -183,28 +362,42 @@ static void hp_victus_monitor_work(struct work_struct *work)
 
 	on_ac = hp_victus_on_ac();
 	if (!on_ac) {
-		/* Not on AC, don't manage charging */
+		/* On battery: nothing charges, leave mode alone */
 		goto reschedule;
 	}
 
 	mutex_lock(&data->lock);
 
+	/* Handle state transitions with hysteresis */
 	switch (data->state) {
+	case STATE_STARTING:
+		/* Initial setup: set mode based on current capacity */
+		hp_victus_enter_state(data, capacity);
+		break;
+
 	case STATE_CHARGING:
 		if (capacity >= charge_stop_threshold) {
-			pr_info("%s: Battery at %d%%, stopping charge\n",
-			        DRIVER_NAME, capacity);
-			if (hp_victus_set_charge_mode(true) == 0)
+			/* Transition to limiting */
+			if (hp_victus_attempt_set_mode(data, MODE_INHIBIT, 
+			                                "limit", capacity) == 0) {
 				data->state = STATE_LIMITING;
+			}
+		} else if (capacity <= charge_start_threshold) {
+			/* Re-assert auto mode while in charging zone */
+			hp_victus_reassert(data, MODE_AUTO);
 		}
 		break;
 
 	case STATE_LIMITING:
 		if (capacity <= charge_start_threshold) {
-			pr_info("%s: Battery at %d%%, resuming charge\n",
-			        DRIVER_NAME, capacity);
-			if (hp_victus_set_charge_mode(false) == 0)
+			/* Transition to charging */
+			if (hp_victus_attempt_set_mode(data, MODE_AUTO,
+			                                "release", capacity) == 0) {
 				data->state = STATE_CHARGING;
+			}
+		} else if (capacity >= charge_stop_threshold) {
+			/* Re-assert inhibit mode while in limiting zone */
+			hp_victus_reassert(data, MODE_INHIBIT);
 		}
 		break;
 	}
@@ -260,20 +453,23 @@ static int __init hp_victus_battery_init(void)
 		return -ENOMEM;
 
 	mutex_init(&driver_data->lock);
-	driver_data->state = STATE_CHARGING;
+	driver_data->state = STATE_STARTING;
+	driver_data->failing = false;
 
-	/* Get battery power supply */
+	/* Get battery power supply - try BAT0 first, then BAT1 */
 	driver_data->battery_psy = power_supply_get_by_name("BAT0");
 	if (!driver_data->battery_psy) {
-		pr_err("%s: Failed to get battery power supply\n", DRIVER_NAME);
-		ret = -ENODEV;
-		goto err_free;
+		driver_data->battery_psy = power_supply_get_by_name("BAT1");
+		if (!driver_data->battery_psy) {
+			pr_err("%s: Failed to get battery power supply\n", DRIVER_NAME);
+			ret = -ENODEV;
+			goto err_free;
+		}
 	}
 
-	/* Initialize and start monitoring work */
+	/* Initialize and start monitoring work immediately */
 	INIT_DELAYED_WORK(&driver_data->monitor_work, hp_victus_monitor_work);
-	schedule_delayed_work(&driver_data->monitor_work, 
-	                      msecs_to_jiffies(5000)); /* Start after 5s */
+	schedule_delayed_work(&driver_data->monitor_work, 0);
 
 	pr_info("%s: Started (stop: %d%%, start: %d%%, poll: %ds)\n",
 	        DRIVER_NAME, charge_stop_threshold, charge_start_threshold, poll_interval_sec);
@@ -288,13 +484,20 @@ err_free:
 
 static void __exit hp_victus_battery_exit(void)
 {
+	int capacity;
+
 	pr_info("%s: HP Victus Battery Limiter Driver unloading\n", DRIVER_NAME);
 
 	if (driver_data) {
 		cancel_delayed_work_sync(&driver_data->monitor_work);
 		
 		/* Restore auto charging on unload */
-		hp_victus_set_charge_mode(false);
+		capacity = hp_victus_read_capacity(driver_data);
+		if (capacity < 0)
+			capacity = 0; /* Treat unknown as low */
+		
+		pr_info("%s: Restoring auto mode at %d%%\n", DRIVER_NAME, capacity);
+		hp_victus_set_charge_mode(MODE_AUTO);
 
 		if (driver_data->battery_psy)
 			power_supply_put(driver_data->battery_psy);
