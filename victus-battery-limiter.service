@@ -5,7 +5,7 @@ Before=sysinit.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/modprobe hp_victus_battery
+ExecStart=/usr/bin/modprobe victus_battery_limiter
 RemainAfterExit=yes
 
 [Install]

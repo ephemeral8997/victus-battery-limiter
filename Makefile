@@ -1,4 +1,4 @@
-obj-m += hp_victus_battery.o
+obj-m += victus_battery_limiter.o
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
 
@@ -13,7 +13,7 @@ install:
 	depmod -a
 
 load:
-	insmod hp_victus_battery.ko
+	insmod victus_battery_limiter.ko
 
 unload:
-	rmmod hp_victus_battery
+	rmmod victus_battery_limiter

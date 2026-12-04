@@ -65,14 +65,14 @@ cd driver/
 make
 
 # Test load (optional)
-sudo insmod hp_victus_battery.ko
+sudo insmod victus_battery_limiter.ko
 
 # Check if it's working
-dmesg | grep hp_victus
+dmesg | grep victus
 
 # Install via DKMS
 sudo mkdir -p /usr/src/victus-battery-limiter-0.1.0
-sudo cp hp_victus_battery.c Makefile dkms.conf /usr/src/victus-battery-limiter-0.1.0/
+sudo cp victus_battery_limiter.c Makefile dkms.conf /usr/src/victus-battery-limiter-0.1.0/
 sudo sed -i 's/@_PKGBASE@/victus-battery-limiter/; s/@PKGVER@/0.1.0/' /usr/src/victus-battery-limiter-0.1.0/dkms.conf
 sudo dkms add -m victus-battery-limiter -v 0.1.0
 sudo dkms build -m victus-battery-limiter -v 0.1.0
@@ -89,10 +89,10 @@ sudo systemctl enable --now victus-battery-limiter.service
 
 ```bash
 # Check if module is loaded
-lsmod | grep hp_victus
+lsmod | grep victus
 
 # View driver logs
-dmesg | grep hp_victus
+dmesg | grep victus
 
 # Check current battery status
 cat /sys/class/power_supply/BAT0/capacity
@@ -103,14 +103,14 @@ cat /sys/class/power_supply/BAT0/status
 
 When charging stops at 85%:
 ```
-[  123.456] hp_victus_battery: Battery at 85%, stopping charge
-[  123.457] hp_victus_battery: Charge mode set to inhibit
+[  123.456] victus_battery_limiter: Battery at 85%, stopping charge
+[  123.457] victus_battery_limiter: Charge mode set to inhibit
 ```
 
 When charging resumes at 80%:
 ```
-[  456.789] hp_victus_battery: Battery at 80%, resuming charge
-[  456.790] hp_victus_battery: Charge mode set to auto
+[  456.789] victus_battery_limiter: Battery at 80%, resuming charge
+[  456.790] victus_battery_limiter: Charge mode set to auto
 ```
 
 ### Customize Thresholds
@@ -127,13 +127,13 @@ Add the following content (adjust values as needed):
 
 ```bash
 # Stop charging when battery reaches this percentage (1-100)
-options hp_victus_battery charge_stop_threshold=90
+options victus_battery_limiter charge_stop_threshold=90
 
 # Resume charging when battery drops to this percentage (1-100)
-options hp_victus_battery charge_start_threshold=85
+options victus_battery_limiter charge_start_threshold=85
 
 # How often to check battery level (seconds, 1-300)
-options hp_victus_battery poll_interval_sec=10
+options victus_battery_limiter poll_interval_sec=10
 ```
 
 After editing, reload the module:
@@ -143,8 +143,8 @@ sudo systemctl restart victus-battery-limiter.service
 
 Or manually:
 ```bash
-sudo rmmod hp_victus_battery
-sudo modprobe hp_victus_battery
+sudo rmmod victus_battery_limiter
+sudo modprobe victus_battery_limiter
 ```
 
 ## Uninstallation
@@ -155,7 +155,7 @@ sudo systemctl stop victus-battery-limiter.service
 sudo systemctl disable victus-battery-limiter.service
 
 # Remove the module
-sudo rmmod hp_victus_battery
+sudo rmmod victus_battery_limiter
 
 # Remove DKMS module
 sudo dkms remove victus-battery-limiter/0.1.0 --all
@@ -224,7 +224,7 @@ cat /sys/class/power_supply/ADP1/online  # Should be "1"
 cat /sys/class/power_supply/BAT0/capacity
 
 # Check driver state
-dmesg | tail -50 | grep hp_victus
+dmesg | tail -50 | grep victus
 ```
 
 ### Charging LED doesn't turn white
@@ -247,7 +247,7 @@ sudo pacman -R hp-charge-limit-rs
 
 ```
 driver/
-├── hp_victus_battery.c       # Main driver source
+├── victus_battery_limiter.c       # Main driver source
 ├── Makefile                   # Build configuration
 ├── dkms.conf                  # DKMS configuration
 ├── victus-battery-limiter.service  # systemd unit that loads the module
