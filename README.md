@@ -4,8 +4,8 @@ A Linux kernel driver for my HP Victus by HP Gaming Laptop 15-fa1xxx that automa
 
 > **⚠️ Personal Project Disclaimer**  
 > This is a personal project created with AI assistance for a specific HP Victus laptop.
-> It is not maintained for broader use. It works for one specific machine (Board 8BB1, BIOS F.23) and may or may not work for yours.  
-> You are free to fork, modify, and adapt it under the GPL-2.0 license - no support implied or guaranteed.  
+> It is tested on one specific machine (Board 8BB1, BIOS F.23) and may not work on other hardware.
+> This project is provided as-is, with no support or compatibility guarantees.
 > Use at your own risk.
 
 **Driver Language:** C
@@ -198,10 +198,6 @@ sudo rm -rf /usr/src/victus-battery-limiter-0.1.0
   value = 4: Inhibit
 ```
 
-### Notes
-
-This is a kernel module approach (runs in kernel space with DKMS). An alternative userspace approach is [hp-charge-limit-rs](https://github.com/kralonur/hp-charge-limit-rs).
-
 ## Troubleshooting
 
 ### Module won't load
@@ -230,16 +226,6 @@ dmesg | tail -50 | grep victus
 
 The white LED indicates inhibit mode is active. If you see "Charge mode set to inhibit" in dmesg but no white LED, your firmware may handle LED differently.
 
-### Conflicts with hp-charge-limit-rs
-
-If you have [hp-charge-limit-rs](https://github.com/kralonur/hp-charge-limit-rs) installed, unload it before using this driver:
-
-```bash
-sudo systemctl stop hp-charge-limit-rs
-sudo systemctl disable hp-charge-limit-rs
-sudo pacman -R hp-charge-limit-rs
-```
-
 ## Development
 
 ### Project Structure
@@ -256,12 +242,11 @@ driver/
 
 ### Contributing
 
-This driver is specifically tailored for the HP Victus 15-fa1xxx. If you have a different HP laptop and want to adapt it:
-
-1. Determine your ACPI interface (SBCC/GBCC vs SBCO/GBCO)
-2. Test with `/proc/acpi/call` first
-3. Modify the ACPI method names and argument format
-4. Submit your changes!
+Contributions are not expected; this is a personal project for a specific laptop.
+You are welcome to fork the repository and modify or maintain your own copy for
+your needs. There is no expectation that you submit changes upstream or that
+the original project will provide support. Forks and redistributed versions
+remain subject to the GPL-2.0 license.
 
 ## License
 
@@ -274,4 +259,4 @@ GPL-2.0 — same as the Linux kernel. You are free to use, modify, and distribut
 
 ---
 
-**Warning:** This driver directly manipulates battery charging firmware. While it uses the same ACPI methods as HP's official tools, use at your own risk. Always maintain backups and monitor battery behavior after installation.
+**Warning:** This driver directly manipulates battery charging firmware. Use it at your own risk, and monitor battery behavior after installation.
