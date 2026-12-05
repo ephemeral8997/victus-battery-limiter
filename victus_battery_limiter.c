@@ -18,6 +18,7 @@
 #include <linux/delay.h>
 #include <linux/notifier.h>
 #include <linux/string.h>
+#include <linux/suspend.h>
 
 #define DRIVER_NAME "hp_victus_battery"
 #define DRIVER_VERSION "0.1.0"
@@ -68,6 +69,9 @@ enum limiter_state {
 struct hp_victus_data {
 	struct delayed_work monitor_work;
 	struct notifier_block power_supply_notifier;
+	struct notifier_block pm_notifier;
+	bool pm_registered;
+	int last_on_ac; /* -1 unknown, 0 offline, 1 online */
 	enum limiter_state state;
 	struct power_supply *battery_psy;
 	struct mutex lock;
@@ -275,6 +279,49 @@ static int hp_victus_on_ac(bool *on_ac)
 	return 0;
 }
 
+/* Log firmware mode, AC state, capacity and energy for sleep/AC diagnostics */
+static void hp_victus_log_state(struct hp_victus_data *data, const char *when)
+{
+	union power_supply_propval val;
+	bool on_ac = false;
+	int ac_ret = hp_victus_on_ac(&on_ac);
+	int mode = hp_victus_read_mode();
+	int capacity = hp_victus_read_capacity(data);
+	int energy = -1;
+
+	if (data->battery_psy &&
+	    !power_supply_get_property(data->battery_psy,
+				       POWER_SUPPLY_PROP_ENERGY_NOW, &val))
+		energy = val.intval;
+
+	pr_info("%s: %s: gbco_mode=%d ac=%d cap=%d%% energy_now=%d\n",
+		DRIVER_NAME, when, mode, ac_ret ? -1 : on_ac, capacity, energy);
+}
+
+static int hp_victus_pm_event(struct notifier_block *notifier,
+			      unsigned long event, void *unused)
+{
+	struct hp_victus_data *limiter =
+		container_of(notifier, struct hp_victus_data, pm_notifier);
+
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+		hp_victus_log_state(limiter, "suspend-prepare");
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
+		/* Log what the firmware did during sleep before we touch it */
+		hp_victus_log_state(limiter, "post-suspend");
+		mutex_lock(&limiter->lock);
+		limiter->state = STATE_STARTING;
+		mutex_unlock(&limiter->lock);
+		mod_delayed_work(system_wq, &limiter->monitor_work, 0);
+		break;
+	}
+	return NOTIFY_DONE;
+}
+
 static int hp_victus_power_supply_event(struct notifier_block *notifier,
 				       unsigned long event, void *data)
 {
@@ -388,6 +435,11 @@ static void hp_victus_monitor_work(struct work_struct *work)
 	}
 	data->ac_error_reported = false;
 
+	if (data->last_on_ac != (int)on_ac) {
+		data->last_on_ac = on_ac;
+		hp_victus_log_state(data, on_ac ? "ac-online" : "ac-offline");
+	}
+
 	if (!on_ac) {
 		if (!data->ac_offline_reported)
 			pr_info("%s: AC adapter offline; leaving firmware mode unchanged\n",
@@ -486,6 +538,7 @@ static int __init hp_victus_battery_init(void)
 	mutex_init(&driver_data->lock);
 	driver_data->state = STATE_STARTING;
 	driver_data->failing = false;
+	driver_data->last_on_ac = -1;
 
 	/* Get battery power supply - try BAT0 first, then BAT1 */
 	driver_data->battery_psy = power_supply_get_by_name("BAT0");
@@ -509,6 +562,13 @@ static int __init hp_victus_battery_init(void)
 	} else {
 		driver_data->notifier_registered = true;
 	}
+
+	driver_data->pm_notifier.notifier_call = hp_victus_pm_event;
+	if (register_pm_notifier(&driver_data->pm_notifier))
+		pr_warn("%s: PM notifier unavailable; no suspend/resume handling\n",
+			DRIVER_NAME);
+	else
+		driver_data->pm_registered = true;
 
 	schedule_delayed_work(&driver_data->monitor_work, 0);
 
@@ -534,6 +594,8 @@ static void __exit hp_victus_battery_exit(void)
 	pr_info("%s: HP Victus Battery Limiter Driver unloading\n", DRIVER_NAME);
 
 	if (driver_data) {
+		if (driver_data->pm_registered)
+			unregister_pm_notifier(&driver_data->pm_notifier);
 		if (driver_data->notifier_registered)
 			power_supply_unreg_notifier(
 				&driver_data->power_supply_notifier);
