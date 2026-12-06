@@ -37,12 +37,17 @@ MODULE_PARM_DESC(charge_start_threshold, "Battery percentage to resume charging 
 module_param(poll_interval_sec, int, 0644);
 MODULE_PARM_DESC(poll_interval_sec, "Polling interval in seconds (default: 10)");
 
+static bool hold_on_suspend;
+module_param(hold_on_suspend, bool, 0644);
+MODULE_PARM_DESC(hold_on_suspend, "Write HOLD mode before suspend (default: off, experimental)");
+
 /* ACPI method paths for HP Victus */
 #define ACPI_SBCO_METHOD "\\_SB.WMID.SBCO"
 #define ACPI_GBCO_METHOD "\\_SB.WMID.GBCO"
 
 /* SBCO mode values (second argument) */
 #define MODE_AUTO 0x0
+#define MODE_HOLD 0x3
 #define MODE_INHIBIT 0x5
 
 /* GBCO return values (first byte of returned buffer) */
@@ -71,6 +76,7 @@ struct hp_victus_data {
 	struct notifier_block power_supply_notifier;
 	struct notifier_block pm_notifier;
 	bool pm_registered;
+	bool suspending; /* Between suspend-prepare and post-suspend: don't touch the mode */
 	int last_on_ac; /* -1 unknown, 0 offline, 1 online */
 	enum limiter_state state;
 	struct power_supply *battery_psy;
@@ -308,12 +314,24 @@ static int hp_victus_pm_event(struct notifier_block *notifier,
 	case PM_SUSPEND_PREPARE:
 	case PM_HIBERNATION_PREPARE:
 		hp_victus_log_state(limiter, "suspend-prepare");
+		mutex_lock(&limiter->lock);
+		limiter->suspending = true;
+		if (hold_on_suspend) {
+			int ret = hp_victus_set_charge_mode(MODE_HOLD);
+
+			pr_info("%s: suspend-prepare: wrote HOLD ret=%d\n",
+				DRIVER_NAME, ret);
+		}
+		mutex_unlock(&limiter->lock);
+		if (hold_on_suspend)
+			hp_victus_log_state(limiter, "suspend-hold-readback");
 		break;
 	case PM_POST_SUSPEND:
 	case PM_POST_HIBERNATION:
 		/* Log what the firmware did during sleep before we touch it */
 		hp_victus_log_state(limiter, "post-suspend");
 		mutex_lock(&limiter->lock);
+		limiter->suspending = false;
 		limiter->state = STATE_STARTING;
 		mutex_unlock(&limiter->lock);
 		mod_delayed_work(system_wq, &limiter->monitor_work, 0);
@@ -414,6 +432,9 @@ static void hp_victus_monitor_work(struct work_struct *work)
 	int capacity;
 	int ret;
 	bool on_ac;
+
+	if (READ_ONCE(data->suspending))
+		goto reschedule;
 
 	capacity = hp_victus_read_capacity(data);
 	if (capacity < 0) {
