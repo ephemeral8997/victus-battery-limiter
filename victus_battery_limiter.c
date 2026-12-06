@@ -20,7 +20,7 @@
 #include <linux/string.h>
 #include <linux/suspend.h>
 
-#define DRIVER_NAME "hp_victus_battery"
+#define DRIVER_NAME "victus_battery_limiter"
 #define DRIVER_VERSION "0.1.0"
 
 /* Default thresholds - can be overridden via module parameters */
