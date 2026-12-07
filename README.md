@@ -250,17 +250,17 @@ remain subject to the GPL-2.0 license.
 
 ## Sleep and Poweroff Behavior
 
-The driver writes **HOLD mode** (firmware command `0x3`) before the machine enters sleep or powers off. HOLD is meant to block or slow charging while the laptop is off. On this laptop (HP Victus 15-fa1xxx, board 8BB1, BIOS F.23), HOLD only slows charging to about 2–3 W instead of stopping it entirely.
+The driver can optionally write **HOLD mode** (firmware command `0x3`) before the machine enters sleep or powers off. HOLD is meant to block or slow charging while the laptop is off. On this laptop (HP Victus 15-fa1xxx, board 8BB1, BIOS F.23), HOLD only slows charging to about 2–3 W instead of stopping it entirely, and the EC clears it on every AC replug.
 
 **What this means in practice:**
 - If the charger stays plugged in and you never unplug it during sleep or while powered off, HOLD keeps the charge level nearly flat.
-- If the charger is unplugged and replugged while the machine is asleep or off, the firmware may reset to normal charging. HOLD slows this to about 2 W, so a long overnight sleep still ends near 100%.
+- If the charger is unplugged and replugged while the machine is asleep or off, the firmware resets to normal charging. HOLD slows this to about 2 W, so a long overnight sleep still ends near 100%.
 - The driver re-asserts the 85% limit on wake or next boot.
 
-You can disable the off-state HOLD write with a kernel module parameter:
+This feature is disabled by default because it does not provide a reliable off-state charge limit on this hardware. You can enable it with a kernel module parameter:
 
 ```bash
-options victus_battery_limiter hold_when_off=0
+options victus_battery_limiter hold_when_off=1
 ```
 
 The driver makes no changes at poweroff if the battery is at or below the resume threshold (default 80%), so a low battery can still charge while the machine is off.

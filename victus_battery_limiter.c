@@ -38,9 +38,9 @@ MODULE_PARM_DESC(charge_start_threshold, "Battery percentage to resume charging 
 module_param(poll_interval_sec, int, 0644);
 MODULE_PARM_DESC(poll_interval_sec, "Polling interval in seconds (default: 10)");
 
-static bool hold_when_off = true;
+static bool hold_when_off;
 module_param(hold_when_off, bool, 0644);
-MODULE_PARM_DESC(hold_when_off, "Write HOLD mode before suspend and poweroff to slow charging (default: on)");
+MODULE_PARM_DESC(hold_when_off, "Write HOLD mode before suspend and poweroff to slow charging (default: off)");
 
 /* ACPI method paths for HP Victus */
 #define ACPI_SBCO_METHOD "\\_SB.WMID.SBCO"
