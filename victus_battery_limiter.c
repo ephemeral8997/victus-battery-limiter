@@ -19,6 +19,7 @@
 #include <linux/notifier.h>
 #include <linux/string.h>
 #include <linux/suspend.h>
+#include <linux/reboot.h>
 
 #define DRIVER_NAME "victus_battery_limiter"
 #define DRIVER_VERSION "0.1.0"
@@ -37,9 +38,9 @@ MODULE_PARM_DESC(charge_start_threshold, "Battery percentage to resume charging 
 module_param(poll_interval_sec, int, 0644);
 MODULE_PARM_DESC(poll_interval_sec, "Polling interval in seconds (default: 10)");
 
-static bool hold_on_suspend;
-module_param(hold_on_suspend, bool, 0644);
-MODULE_PARM_DESC(hold_on_suspend, "Write HOLD mode before suspend (default: off, experimental)");
+static bool hold_when_off = true;
+module_param(hold_when_off, bool, 0644);
+MODULE_PARM_DESC(hold_when_off, "Write HOLD mode before suspend and poweroff to slow charging (default: on)");
 
 /* ACPI method paths for HP Victus */
 #define ACPI_SBCO_METHOD "\\_SB.WMID.SBCO"
@@ -77,6 +78,8 @@ struct hp_victus_data {
 	struct notifier_block pm_notifier;
 	bool pm_registered;
 	bool suspending; /* Between suspend-prepare and post-suspend: don't touch the mode */
+	struct notifier_block reboot_notifier;
+	bool reboot_registered;
 	int last_on_ac; /* -1 unknown, 0 offline, 1 online */
 	enum limiter_state state;
 	struct power_supply *battery_psy;
@@ -304,6 +307,45 @@ static void hp_victus_log_state(struct hp_victus_data *data, const char *when)
 		DRIVER_NAME, when, mode, ac_ret ? -1 : on_ac, capacity, energy);
 }
 
+/*
+ * Write HOLD before the machine sleeps or powers off. Caller holds data->lock.
+ * Skipped at or below the start threshold so a low battery can still charge.
+ */
+static void hp_victus_hold_for_off(struct hp_victus_data *data, const char *label)
+{
+	int capacity;
+	int ret;
+
+	if (!hold_when_off)
+		return;
+
+	capacity = hp_victus_read_capacity(data);
+	if (capacity < 0 || capacity <= charge_start_threshold) {
+		pr_info("%s: %s: cap=%d%%, not writing HOLD\n",
+			DRIVER_NAME, label, capacity);
+		return;
+	}
+
+	ret = hp_victus_set_charge_mode(MODE_HOLD);
+	pr_info("%s: %s: wrote HOLD ret=%d\n", DRIVER_NAME, label, ret);
+}
+
+static int hp_victus_reboot_event(struct notifier_block *notifier,
+				  unsigned long action, void *unused)
+{
+	struct hp_victus_data *limiter =
+		container_of(notifier, struct hp_victus_data, reboot_notifier);
+
+	if (action != SYS_POWER_OFF && action != SYS_HALT)
+		return NOTIFY_DONE;
+
+	mutex_lock(&limiter->lock);
+	limiter->suspending = true; /* stop the monitor from overwriting HOLD */
+	hp_victus_hold_for_off(limiter, "poweroff");
+	mutex_unlock(&limiter->lock);
+	return NOTIFY_DONE;
+}
+
 static int hp_victus_pm_event(struct notifier_block *notifier,
 			      unsigned long event, void *unused)
 {
@@ -316,14 +358,9 @@ static int hp_victus_pm_event(struct notifier_block *notifier,
 		hp_victus_log_state(limiter, "suspend-prepare");
 		mutex_lock(&limiter->lock);
 		limiter->suspending = true;
-		if (hold_on_suspend) {
-			int ret = hp_victus_set_charge_mode(MODE_HOLD);
-
-			pr_info("%s: suspend-prepare: wrote HOLD ret=%d\n",
-				DRIVER_NAME, ret);
-		}
+		hp_victus_hold_for_off(limiter, "suspend-prepare");
 		mutex_unlock(&limiter->lock);
-		if (hold_on_suspend)
+		if (hold_when_off)
 			hp_victus_log_state(limiter, "suspend-hold-readback");
 		break;
 	case PM_POST_SUSPEND:
@@ -591,6 +628,13 @@ static int __init hp_victus_battery_init(void)
 	else
 		driver_data->pm_registered = true;
 
+	driver_data->reboot_notifier.notifier_call = hp_victus_reboot_event;
+	if (register_reboot_notifier(&driver_data->reboot_notifier))
+		pr_warn("%s: Reboot notifier unavailable; no poweroff handling\n",
+			DRIVER_NAME);
+	else
+		driver_data->reboot_registered = true;
+
 	schedule_delayed_work(&driver_data->monitor_work, 0);
 
 	pr_info("%s: Started (stop: %d%%, start: %d%%, poll: %ds, "
@@ -615,6 +659,8 @@ static void __exit hp_victus_battery_exit(void)
 	pr_info("%s: HP Victus Battery Limiter Driver unloading\n", DRIVER_NAME);
 
 	if (driver_data) {
+		if (driver_data->reboot_registered)
+			unregister_reboot_notifier(&driver_data->reboot_notifier);
 		if (driver_data->pm_registered)
 			unregister_pm_notifier(&driver_data->pm_notifier);
 		if (driver_data->notifier_registered)
