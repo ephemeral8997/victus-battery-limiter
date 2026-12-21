@@ -1,0 +1,38 @@
+# Maintainer: ephemeral8997 <mazen001.ahmed001@gmail.com>
+pkgname=victus-battery-limiter-dkms
+pkgver=$(cat ../driver/VERSION)
+pkgrel=1
+pkgdesc="HP Victus Battery Charge Limiter Kernel Driver (DKMS)"
+arch=('any')
+url="https://github.com/ephemeral8997/battery-limiter"
+license=('GPL-2.0')
+depends=('dkms' 'kmod')
+options=('!strip')
+
+# Add install/remove scripts for DKMS
+install=victus-battery-limiter.install
+
+source=()
+sha256sums=()
+
+package() {
+    # The source tree expected by DKMS
+    local srcdir_dest="${pkgdir}/usr/src/victus-battery-limiter-${pkgver}"
+    # The project root, where the driver/ directory is located
+    local rootdir="${startdir}/.."
+
+    install -d "${srcdir_dest}"
+    
+    # Copy all necessary files for the DKMS build process
+    install -m 644 "${rootdir}/driver/victus_battery_limiter.c" "${srcdir_dest}/"
+    install -m 644 "${rootdir}/driver/Makefile" "${srcdir_dest}/"
+    install -m 644 "${rootdir}/driver/dkms.conf" "${srcdir_dest}/"
+    install -m 644 "${rootdir}/driver/VERSION" "${srcdir_dest}/"
+
+    # Install module config files to /usr/lib (modern standards)
+    install -d "${pkgdir}/usr/lib/modules-load.d"
+    install -m 644 "${rootdir}/driver/victus-battery-limiter-modules-load.conf" "${pkgdir}/usr/lib/modules-load.d/victus-battery-limiter.conf"
+
+    install -d "${pkgdir}/usr/lib/modprobe.d"
+    install -m 644 "${rootdir}/driver/victus-battery-limiter-modprobe.conf" "${pkgdir}/usr/lib/modprobe.d/victus-battery-limiter.conf"
+}

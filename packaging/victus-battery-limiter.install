@@ -1,0 +1,23 @@
+_version() {
+    local d
+    for d in /usr/src/victus-battery-limiter-*; do
+        if [ -r "$d/VERSION" ]; then
+            tr -d '\n' < "$d/VERSION"
+            return 0
+        fi
+    done
+    return 1
+}
+
+post_install() {
+    local ver
+    ver=$(_version) || return 0
+    dkms install -m victus-battery-limiter -v "$ver" || true
+}
+
+pre_remove() {
+    local ver
+    modprobe -r victus_battery_limiter 2>/dev/null || true
+    ver=$(_version) || return 0
+    dkms remove -m victus-battery-limiter -v "$ver" --all || true
+}
